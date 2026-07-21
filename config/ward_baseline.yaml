@@ -1,0 +1,18 @@
+# ward_baseline.yaml — extension A (PLAN.md §7/§12.8): standalone STEADY-STATE
+# inpatient-ward DES. Non-terminating; a warm-up (deletion) period is REQUIRED.
+# Time unit = DAYS throughout (clock, LOS, rate). This schema shares NOTHING with
+# the terminating clinic config; it is loaded/validated by its own ward path.
+beds:
+  count: 20                 # N — bed pool; capacity of the simpy.Resource
+admissions:
+  rate_per_day: 2.5         # Poisson admission rate (arrivals/day)
+length_of_stay:
+  mean_days: 7.0            # lognormal REAL-SPACE mean (days) — reuse sample_lognormal
+  sd_days: 4.0              # lognormal REAL-SPACE sd (days); cv ≈ 0.57
+waiting_list:
+  capacity: 5               # K — finite FIFO waiting list; 0 ⇒ pure loss (Erlang-B)
+run:
+  horizon_days: 425         # total sim length; stopped here (no drain)
+  warmup_days: 60           # deletion period discarded (~8.5× mean LOS)
+  num_replications: 30      # CLI --reps overrides
+  seed: 42                  # single top-level seed → reproducible run

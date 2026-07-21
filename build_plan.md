@@ -186,9 +186,23 @@ near-zero wait, CI narrowing), not vacuous "no exception" smoke tests. No produc
 - **Tests:** ✅ full suite green (197 pass) · ✅ `pytest --cov=src/clinic_des` = 100% (≥ 80%)
 - **Runnable check:** ✅ `pytest` all pass (197)
 
-### M8 — (Optional) Inpatient ward ⬜
+### M8 — (Optional) Inpatient ward ✅
 Steady-state DES with warm-up; Poisson admissions, lognormal LOS in days, N beds;
-occupancy, admission delays, turn-aways. *Stretch — not started until M1–M7 done.*
+occupancy, admission delays, turn-aways. **Done** — standalone model runs, suite green
+(229 pass), review Approve. Clinic modules untouched (197 M1–M7 tests unaffected).
+- **Deliverables:** ✅ `ward.py` · ✅ `ward_metrics.py` · ✅ `config/ward_baseline.yaml` · ✅ `main.py --ward` · ✅ `tests/test_ward.py` + `test_ward_metrics.py` + `test_ward_validation.py` (all 10 §10 validation rows)
+- **Tests:** ✅ full suite green (229 pass; +32 ward) · ✅ `pytest --cov=src/clinic_des` = 99% overall; `ward.py` 98%, `ward_metrics.py` 99% (remaining misses are unreachable defensive guards — the post-horizon `break` and the bookkeeping `ValueError`)
+- **Analytic checks (real numbers):** Erlang-B(20, 17.5) analytic 0.0973 vs simulated 0.0983 (abs 0.0009); warm-up transient[0,20] 0.676 vs steady[60,400] 0.822 (lift 0.146); Little's-law occupancy·N 16.73 vs throughput·E[LOS] 16.97 (rel 0.014)
+- **Review:** code-reviewer verdict **Approve**. Occupancy time-average interval integral
+  verified by independent hand-trace (straddler + past-horizon clamps correct), turn-away
+  test race-free (synchronous `beds.count+len(queue)>=N+K`), Erlang-B agreement confirms the
+  loss logic, determinism + isolation proven (empty `git diff` on all clinic modules). Two LOW
+  notes; the `observation_days<=0` guard was **added** to the pure layer (+regression test)
+  so it self-enforces `warmup<horizon`; the private `_aggregate_field` import is an accepted
+  documented reuse tradeoff.
+- **§7 ext-A finding (30 reps):** occupancy **0.851 ± 0.010**, turn-away **2.9% ± 0.5%**, mean
+  admission delay **0.267 ± 0.029 d (6.4 h)** — the target "0.8–0.9 with occasional turn-aways".
+- **Runnable check:** ✅ `python main.py --ward config/ward_baseline.yaml --reps 30`; `pytest tests/test_ward*.py` all pass (32) in ~1.1 s
 
 ### M9 — (Optional) ML no-show predictor ⬜
 Classifier for per-appointment no-show probability feeding selective overbooking
@@ -207,7 +221,7 @@ Classifier for per-appointment no-show probability feeding selective overbooking
 | M5 Replications | ✅ | ✅ | 154 pass | 100% | Approve |
 | M6 Scenarios & report | ✅ | ✅ | 179 pass | 100% | Approve |
 | M7 Validation | ✅ | ✅ | 197 pass | 100% | Approve |
-| M8 Inpatient (opt) | ⬜ | — | — | — | — |
+| M8 Inpatient (opt) | ✅ | ✅ | 32 pass (229 total) | ward 98% / ward_metrics 99% | Approve |
 | M9 ML no-show (opt) | ⬜ | — | — | — | — |
 
 **Milestones 1–7 are the real deliverable.** 8–9 are stretch goals.
@@ -218,6 +232,18 @@ Classifier for per-appointment no-show probability feeding selective overbooking
 
 Append newest entries at the top. One line per meaningful step.
 
+- _2026-07-21_ — **M8 complete.** code-reviewer verdict **Approve**: the occupancy time-average
+  interval integral (the headline risk) verified by an independent hand-trace — iterates ALL
+  records, clamps straddlers (`max(bed_start, warmup)`) and past-horizon residents (`min(discharge,
+  horizon)`), turned-away/censored contribute 0, bounded ∈[0,1] by construction; turn-away test
+  race-free (synchronous `beds.count+len(queue)>=N+K`, no yield between test and decision, confirmed
+  by the tight Erlang-B match); determinism + isolation proven (empty `git diff` on all clinic
+  modules, 197 M1–M7 tests unaffected). Two LOW notes — applied the `observation_days<=0` fail-fast
+  guard to `compute_ward_kpis` (+regression test) so the reusable pure layer self-enforces
+  `warmup<horizon`; the private `metrics._aggregate_field` import is an accepted documented reuse
+  tradeoff. Suite re-run **229 pass**, ward CLI unchanged. **§7 ext-A finding (30 reps):** occupancy
+  0.851±0.010, turn-away 2.9%±0.5%, mean delay 0.267±0.029 d. M8 → ✅.
+- _2026-07-21_ — **unit-tester** built the M8 ward validation suite (31 tests across `tests/test_ward.py`, `test_ward_metrics.py`, `test_ward_validation.py`), covering all 10 `§10` design-note rows. Load-bearing occupancy hand-check: a HAND-BUILT `AdmissionRecord` list (straddler admitted pre-warm-up, resident past horizon, turned-away, censored) verifies the interval-overlap integral == 22/30 by hand, plus the bookkeeping invariant and the immediate/delayed/censored delay split. `_erlang_b(N,a)` recursion in-test: `K=0` pure-loss sim over 2500 d (2 seeds) gives turn-away **0.0983 vs analytic ErlangB(20,17.5)=0.0973 (abs 0.0009)**. Warm-up-matters: transient occupancy **[0,20]=0.676 < steady [60,400]=0.822 (lift 0.146)**, proving warm-up deletion removes the empty-start downward bias. Carried-load/Little's-law-for-beds **occupancy·N=16.73 ≈ throughput·E[LOS]=16.97 (rel 0.014)**. Also covered: occupancy bounded ∈[0,1] (baseline+extremes), beds→∞ ⇒ turn-away==0 & delay<1e-9, heavy load ⇒ turn-aways + occupancy>0.9, determinism (same seed ⇒ identical KPIs+records; seeds differ), aggregation (mean==statistics.mean, CI narrows, `[]`⇒ValueError, n==1⇒NaN half-width), config validation (baseline loads; missing/bool/negative fail fast; `warmup>=horizon` cross-field; K=0 & warmup=0 accepted), and purity guards (`ward_metrics` SimPy/global-RNG-free; `ward.py` uses no global `np.random`). Suite: `pytest -q` → **228 passed in ~5 s** (was 197); ward suite **1.07 s** wall (Erlang-B only 0.31 s). Coverage `ward.py` **98%**, `ward_metrics.py` **99%** — the 2 misses are unreachable defensive branches (post-horizon `break`, bookkeeping `ValueError`). No production code changed; **no bugs found** — impl matches theory across every analytic check. M8 tests → done; code review pending.
 - _2026-07-21_ — **code-reviewer** reviewed M7 (test-only milestone). Verdict **Approve**: Little's Law is a real cross-check, not a tautology — `L_est` comes from grid-sampled `sample_in_system` (queue-length time series), `lam_W` comes from per-patient `depart-arrival` durations; independently reproduced rel_error 0.0015-0.0063 across seeds 42/7/123/2024, matching the reported ~0.006. The window-contrast test genuinely discriminates (span rel<0.05 vs horizon rel>0.15, both confirmed passing live). Degenerate checks assert exact invariants (num_seen==0 + patients==[] on no-show=1.0; wait<1e-6 on huge psychiatrist count; is_walk_in False + count==0 on walk-ins=0), not just "no exception." Utilisation test correctly asserts near-saturation (>=0.75) rather than a false strict-max claim. Seed/CI/config-fail-fast tests assert the actual §10 intent. No production code changed (mtimes: `tests/test_validation.py` postdates every `src/`/`main.py` edit). Reproduced independently: `pytest -q` -> 197 passed; `pytest --cov=src/clinic_des` -> 100%, 0 missing. M7 -> ✅; progress row updated. **M1-M7 (the PLAN.md real deliverable) are now all ✅ complete.** M8/M9 remain optional stretch goals, not started.
 - _2026-07-21_ — **unit-tester** built the M7 validation suite. NEW `tests/test_validation.py`
   (18 tests) is the explicit, documented home for the `PLAN.md §10` checks — CONSOLIDATES the
@@ -1346,3 +1372,176 @@ exactly (rel<0.05), so it doubles as a utilisation-denominator cross-check.
 
 **Advances:** `build_plan.md` **M7 — Validation**. Final ✅ + progress-row flip left for the
 code-reviewer pass. Extensions A (inpatient ward) / B (ML no-show) remain out of scope.
+
+### M8 design notes
+
+**Goal.** Build **extension A** (`§7/§12.8`): a *separate, standalone* **steady-state** inpatient-ward
+DES. Poisson admissions; LOS lognormal in **days**; `N` beds. Measure **occupancy**, **admission
+delays**, **turn-aways**. Non-terminating ⇒ **requires a warm-up (deletion) period** — the deliberate
+contrast to the terminating clinic (which needs none). **Isolated:** reuses `sample_exponential`,
+`sample_lognormal`, `metrics.percentile`, `metrics._aggregate_field` but touches **no** clinic module
+→ all **197 M1–M7 tests stay green, 100% cov preserved**. M9 and any ward↔clinic coupling deferred.
+
+#### The key modelling decision — **hybrid finite waiting list** (M/G/N/N+K)
+
+Pure loss (Erlang-B) ⇒ delay ≡ 0; pure infinite queue ⇒ turn-aways ≡ 0; neither yields all three
+KPIs. **Decision: `N` beds + a finite waiting list capacity `K`:**
+- free bed → admitted immediately (**delay 0**);
+- beds full, list has room → **waits FIFO** (**delay > 0**);
+- beds full AND list full → **turned away** (never occupies a bed).
+
+FIFO, no reneging; a turn-away can only occur at the arrival instant. **Bonus:** `waiting_list.capacity: 0`
+⇒ pure-loss **M/G/N/N**, blocking = **Erlang-B(N, a)**, `a = λ·E[LOS]` (insensitive to LOS shape) —
+the same config is the analytic validation harness.
+
+#### Scope decisions
+
+| Question | Decision |
+|---|---|
+| Time unit | **DAYS** throughout (clock, LOS, rate). Delay stored in days; CLI also prints hours (×24). |
+| Termination | **Non-terminating:** `env.run(until=horizon_days)` — stop, do NOT drain. Residents at cutoff censored (bed-time clamped to horizon). |
+| Warm-up | **Required.** Discard first `warmup_days`; stats over `[warmup, horizon]`. Removes empty-start transient (biases occupancy down). |
+| Occupancy | **Time-average** interval-overlap integral, NOT per-patient mean. Straddler-correct. |
+| Loss/delay | Hybrid finite list; `K=0` ⇒ pure loss (Erlang-B check). |
+| KPIs live in | **NEW pure `ward_metrics.py`** importing `percentile`/`_aggregate_field`/`MetricCI`/`MEAN_EMPTY` from metrics.py (metrics.py byte-unchanged; reuses t-CI math). |
+| Admission entity | **NEW `AdmissionRecord`** in `ward.py` (not mixed into `entities.Patient`). |
+| Config validation | **Separate `_validate_ward_config`** + `load_ward_config` in main.py (ward schema shares nothing with clinic). |
+| CLI | **NEW `--ward CONFIG`** mode in the mutually-exclusive group; `--config`/`--scenarios` untouched. |
+| Reproducibility | Same `SeedSequence(seed).spawn(reps)` seam; no global np.random. |
+
+#### Module map
+
+| File | Change |
+|---|---|
+| `src/clinic_des/ward.py` | **NEW.** `AdmissionRecord` + `admission` + `admission_generator` + `run_ward_replication`. |
+| `src/clinic_des/ward_metrics.py` | **NEW, pure.** `WardKPIs`/`compute_ward_kpis`, `AggregatedWardKPIs`/`aggregate_ward_kpis`, `WARD_AGGREGATED_FIELDS`. Imports metrics helpers. |
+| `config/ward_baseline.yaml` | **NEW** (own schema). |
+| `main.py` | **EXTEND additive:** `--ward` mode, `load_ward_config`/`_validate_ward_config` + ward field-sets, `_run_ward`/`_print_ward_kpis`/`_print_aggregated_ward_kpis`. |
+| `tests/test_ward.py`, `test_ward_metrics.py`, `test_ward_validation.py` | **NEW.** |
+| metrics/clinic/entities/distributions/scenarios/report | **NO CHANGE.** |
+
+#### Config schema — `config/ward_baseline.yaml`
+
+```yaml
+# steady-state inpatient ward (extension A). Non-terminating, warm-up REQUIRED. Time unit = DAYS.
+beds:
+  count: 20                 # N — resource capacity
+admissions:
+  rate_per_day: 2.5         # Poisson admission rate
+length_of_stay:
+  mean_days: 7.0            # lognormal REAL-SPACE mean (days) — reuse sample_lognormal
+  sd_days: 4.0              # lognormal REAL-SPACE sd; cv≈0.57
+waiting_list:
+  capacity: 5               # K; 0 ⇒ pure loss (Erlang-B)
+run:
+  horizon_days: 425         # total sim length; stopped here (no drain)
+  warmup_days: 60           # deletion period discarded (~8.5× mean LOS)
+  num_replications: 30
+  seed: 42
+```
+
+**Ward validator (separate):** `_WARD_REQUIRED_FIELDS` (all 9); `_WARD_POSITIVE_INT`={beds.count,
+run.num_replications}; `_WARD_NON_NEGATIVE_INT`={waiting_list.capacity} (≥0 ⇒ K=0 legal);
+`_WARD_POSITIVE_NUMBER`={rate_per_day, mean_days, sd_days, horizon_days};
+`_WARD_NON_NEGATIVE_NUMBER`={warmup_days} (≥0 ⇒ 0 legal). **Cross-field:** `warmup_days < horizon_days`
+else fail fast. Nested LOS left to `sample_lognormal`'s ValueError.
+
+#### Interfaces
+
+```python
+# ward.py
+@dataclass  # mutable DES entity
+class AdmissionRecord:
+    id: int; arrival_time: float; turned_away: bool = False
+    bed_start: float | None = None; discharge_time: float | None = None; los_days: float | None = None
+
+def admission(env, beds, rng, config, record) -> Generator   # seize→bed_start→los@seize→discharge=bed_start+los→hold→release
+def admission_generator(env, beds, rng, config, records, ids) -> Generator
+    # Poisson mean interarrival 1/rate; record@arrival appended once;
+    # turn-away test (race-free, synchronous): if beds.count+len(beds.queue) >= N+K: turned_away=True; else spawn admission
+def run_ward_replication(config, rng) -> dict   # beds=Resource(N); env.run(until=horizon_days) NO drain;
+    # returns {"records", "num_beds"=N, "horizon_days"=H, "warmup_days"=W}
+
+# ward_metrics.py (PURE; imports metrics.percentile/_aggregate_field/MetricCI/MEAN_EMPTY)
+@dataclass(frozen=True)
+class WardKPIs:
+    occupancy_rate: float; mean_admission_delay_days: float; p90_admission_delay_days: float
+    turn_away_rate: float; throughput_admitted_per_day: float
+    num_arrivals: int; num_admitted: int; num_turned_away: int; num_censored: int
+    num_beds: int; observation_days: float
+def compute_ward_kpis(run_result) -> WardKPIs
+def aggregate_ward_kpis(kpis_list) -> AggregatedWardKPIs   # mean-over-reps + 95% t-CI via _aggregate_field; [] → ValueError
+WARD_AGGREGATED_FIELDS = ("occupancy_rate","mean_admission_delay_days","p90_admission_delay_days",
+    "turn_away_rate","throughput_admitted_per_day","num_arrivals","num_admitted","num_turned_away")
+```
+
+`main._run_ward`: `load_ward_config` → `SeedSequence.spawn` per rep → `compute_ward_kpis`; reps==1 single
+block, reps>1 `aggregate_ward_kpis` CI block (reuse `_fmt_ci`). Headline e.g.
+`occupancy 0.84 ± 0.01 · turn-away 3.1% ± 0.6% · mean delay 0.28 d (6.7 h)`.
+
+#### Occupancy time-integration + warm-up (load-bearing)
+
+Time-average busy beds over `[warmup, horizon]` / N, via per-bed-interval **overlap** (equals ∫B(t)dt):
+```
+W,H,N = warmup_days, horizon_days, num_beds ; obs = H - W
+def _bed_days_in_window(r):
+    if r.bed_start is None: return 0.0            # turned away / never admitted
+    start = max(r.bed_start, W)                    # admitted during warm-up, still resident
+    end   = min(r.discharge_time, H)               # resident past horizon
+    return max(0.0, end - start)
+occupancy_rate = sum(_bed_days_in_window(r) for r in records) / (N*obs)   # ALL records (straddlers!)
+```
+- **Iterate ALL records** (a patient admitted day 55, discharged day 65 contributes 60–65). Restricting
+  to window-arrivals biases occupancy down.
+- `occupancy ∈ [0,1]` guaranteed (≤ N busy at any instant ⇒ ∫B ≤ N·obs).
+- **Delay/turn-away split** over window arrivals (`arrival_time >= warmup`), exactly one of: turned away;
+  admitted (`delay = bed_start − arrival`, immediates=0, included honestly); censored (still waiting at
+  horizon, excluded from delay stats). **Invariant:** `num_arrivals == num_admitted + num_turned_away + num_censored`.
+
+**Warm-up rationale (contrast):** clinic terminating (no stationary regime, no warm-up); ward
+non-terminating (has a stationary distribution but starts empty → low-occupancy transient biases
+estimates down). Deleting `warmup_days` estimates steady state. Ward *needs* warm-up, clinic does not —
+the teaching contrast in §7.
+
+#### Build order
+
+1. `config/ward_baseline.yaml` + ward validator — parses; bad fields & `warmup>=horizon` fail fast; K=0, warmup=0 accepted.
+2. `ward.py` — smoke: records have arrival_time; admitted have bed_start/discharge; bed_start>=arrival.
+3. `ward_metrics.compute_ward_kpis` on hand-built records — verify overlap integral (straddler + resident-past-horizon), split, invariant.
+4. `aggregate_ward_kpis` — reuse `_aggregate_field`; mean-over-reps + CI-narrows.
+5. `main.py --ward` — `--reps 1` and `--reps 30` exit 0; run twice ⇒ identical.
+6. `tests/test_ward_validation.py` — analytic checks below.
+
+#### Risks & trade-offs
+
+- **Occupancy = time-average interval integral**, not per-patient mean, not bed-days/patient-count. Hand-verified.
+- **Warm-up length** 60 d ≈ 8.5× mean LOS; warm-up-matters test proves it works; sensitivity sweep is a documented next step.
+- **Loss-vs-delay:** hybrid so all 3 KPIs non-trivial; K=0 reduces to Erlang-B (analytic harness).
+- **Days time unit** documented (delay hours in CLI).
+- **Stop-not-drain:** censored residents clamped to horizon; end-effect negligible over 365 obs days.
+- **Lognormal insensitivity:** Erlang-B depends only on mean LOS, so K=0 check holds despite lognormal.
+- **Clinic untouched:** new modules + tests only; metrics.py imported never edited.
+
+#### How M8 is validated (pytest rows)
+
+| # | Check | Assertion |
+|---|---|---|
+| 1 | Occupancy bounded | `0 <= occupancy_rate <= 1` baseline + extremes. |
+| 2 | Beds→∞ | `beds.count=1000` ⇒ turn_away_rate==0 AND mean/p90 delay < 1e-9. |
+| 3 | Heavy load | small N / high rate ⇒ turn_away rises, occupancy → ~1 (>0.95). |
+| 4 | **Erlang-B analytic** | `K=0`, long horizon ⇒ turn_away_rate ≈ ErlangB(N, a), a=rate·mean_LOS, within a few %. `_erlang_b` recursion in the test. |
+| 5 | Determinism | same seed ⇒ identical WardKPIs/records; different seeds differ; no global np.random in ward*.py. |
+| 6 | **Warm-up matters** | occupancy over [warmup,horizon] > occupancy over [0,horizon]; warm-up estimate closer to steady `a·(1−turn_away)/N`. |
+| 7 | Bookkeeping | `num_arrivals == num_admitted + num_turned_away + num_censored`. |
+| 8 | Carried-load (Little for beds) | `occupancy·N ≈ throughput_admitted_per_day · mean_LOS` within tol. |
+| 9 | Occupancy hand-check | `compute_ward_kpis` on hand-built records (straddler + resident-past-horizon) == integral by hand. |
+| 10 | Aggregation | mean over reps == statistics.mean; CI narrows; `[]` ⇒ ValueError. |
+
+#### Baseline offered-load arithmetic
+
+`a = 2.5·7 = 17.5` Erlang; `a/N = 0.875`. ErlangB(20, 17.5) ≈ 9.7% (pure-loss bound); with K=5 buffering,
+turn-aways ≈ 2–4%, carried load ≈ 17.0 ⇒ **occupancy ≈ 0.85** with non-trivial delays — the target
+"0.8–0.9 with occasional turn-aways". ~1,060 arrivals/rep over 425 days (365 post-warm-up), 30 reps for CIs.
+
+**Advances:** `build_plan.md` **M8 — (Optional) Inpatient ward**. Standalone; reuses distributions +
+metrics helpers without modifying any clinic module. Deferred: M9 + ward↔clinic coupling.

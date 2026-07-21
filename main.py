@@ -43,6 +43,13 @@ from clinic_des.scenarios import (  # noqa: E402  (imports no matplotlib)
     load_scenarios,
     run_scenarios,
 )
+from clinic_des.ward import run_ward_replication  # noqa: E402
+from clinic_des.ward_metrics import (  # noqa: E402
+    AggregatedWardKPIs,
+    WardKPIs,
+    aggregate_ward_kpis,
+    compute_ward_kpis,
+)
 
 # Config keys grouped so validation stays a single readable table.
 _REQUIRED_FIELDS = (
@@ -98,6 +105,57 @@ _PROBABILITY_FIELDS = frozenset(
 _NON_NEGATIVE_FIELDS = frozenset(
     {
         ("walk_ins", "rate_per_day"),
+    }
+)
+
+# --------------------------------------------------------------------------- #
+# M8 ward config schema (extension A). The steady-state ward shares NOTHING with
+# the clinic schema, so it has its own required-field table and its own numeric
+# field-sets validated by ``_validate_ward_config``.
+# --------------------------------------------------------------------------- #
+HOURS_PER_DAY = 24.0
+
+_WARD_REQUIRED_FIELDS = (
+    ("beds", "count"),
+    ("admissions", "rate_per_day"),
+    ("length_of_stay", "mean_days"),
+    ("length_of_stay", "sd_days"),
+    ("waiting_list", "capacity"),
+    ("run", "horizon_days"),
+    ("run", "warmup_days"),
+    ("run", "num_replications"),
+    ("run", "seed"),
+)
+
+# Positive integers (Resource capacity, SeedSequence.spawn); reject bool/float.
+_WARD_POSITIVE_INT = frozenset(
+    {
+        ("beds", "count"),
+        ("run", "num_replications"),
+    }
+)
+
+# Non-negative integers: waiting-list capacity 0 is legal (K=0 ⇒ pure loss).
+_WARD_NON_NEGATIVE_INT = frozenset(
+    {
+        ("waiting_list", "capacity"),
+    }
+)
+
+# Positive numbers (rates, LOS parameters, horizon); reject bool.
+_WARD_POSITIVE_NUMBER = frozenset(
+    {
+        ("admissions", "rate_per_day"),
+        ("length_of_stay", "mean_days"),
+        ("length_of_stay", "sd_days"),
+        ("run", "horizon_days"),
+    }
+)
+
+# Non-negative numbers: warm-up 0 is legal (no deletion period); reject bool.
+_WARD_NON_NEGATIVE_NUMBER = frozenset(
+    {
+        ("run", "warmup_days"),
     }
 )
 
@@ -169,6 +227,89 @@ def _validate_config(config: dict) -> None:
                 f"config field '{section}.{key}' must be a positive number, "
                 f"got {value!r}"
             )
+
+
+def load_ward_config(path: str) -> dict:
+    """Load and validate the steady-state ward YAML config; fail fast.
+
+    Raises:
+        FileNotFoundError: If the config file does not exist.
+        ValueError: If the file is not a mapping, a required field is missing or
+            has the wrong type/sign, or ``warmup_days >= horizon_days``.
+    """
+    config_path = Path(path)
+    if not config_path.is_file():
+        raise FileNotFoundError(f"config file not found: {path}")
+
+    with config_path.open("r", encoding="utf-8") as handle:
+        config = yaml.safe_load(handle)
+
+    if not isinstance(config, dict):
+        raise ValueError(f"config must be a mapping, got {type(config).__name__}")
+
+    _validate_ward_config(config)
+    return config
+
+
+def _validate_ward_field(section: str, key: str, value: object) -> None:
+    """Validate one ward field against its numeric field-set. Raises ValueError."""
+    # bool is an int subclass; reject it explicitly everywhere.
+    if (section, key) in _WARD_POSITIVE_INT:
+        if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+            raise ValueError(
+                f"config field '{section}.{key}' must be a positive integer, "
+                f"got {value!r}"
+            )
+    elif (section, key) in _WARD_NON_NEGATIVE_INT:
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            raise ValueError(
+                f"config field '{section}.{key}' must be a non-negative integer, "
+                f"got {value!r}"
+            )
+    elif (section, key) in _WARD_NON_NEGATIVE_NUMBER:
+        if (
+            not isinstance(value, (int, float))
+            or isinstance(value, bool)
+            or value < 0
+        ):
+            raise ValueError(
+                f"config field '{section}.{key}' must be a number >= 0, "
+                f"got {value!r}"
+            )
+    elif (section, key) in _WARD_POSITIVE_NUMBER:
+        if (
+            not isinstance(value, (int, float))
+            or isinstance(value, bool)
+            or value <= 0
+        ):
+            raise ValueError(
+                f"config field '{section}.{key}' must be a positive number, "
+                f"got {value!r}"
+            )
+
+
+def _validate_ward_config(config: dict) -> None:
+    """Check every required ward field + the warm-up/horizon cross-field check.
+
+    Nested LOS parameters are validated here; ``sample_lognormal``'s own
+    ``ValueError`` remains the last line of defence. Raises ``ValueError``.
+    """
+    for section, key in _WARD_REQUIRED_FIELDS:
+        if section not in config or not isinstance(config[section], dict):
+            raise ValueError(f"config missing required section: '{section}'")
+        if key not in config[section]:
+            raise ValueError(f"config missing required field: '{section}.{key}'")
+        _validate_ward_field(section, key, config[section][key])
+
+    # Cross-field: statistics are taken over [warmup, horizon], so the window must
+    # be non-empty.
+    warmup = config["run"]["warmup_days"]
+    horizon = config["run"]["horizon_days"]
+    if not warmup < horizon:
+        raise ValueError(
+            f"config requires run.warmup_days < run.horizon_days, "
+            f"got warmup_days={warmup}, horizon_days={horizon}"
+        )
 
 
 def _fmt(value: float, suffix: str = "") -> str:
@@ -334,12 +475,131 @@ def _run_single_config(args: argparse.Namespace) -> int:
     return 0
 
 
+def _fmt_ward_pct(value: float) -> str:
+    """Render a ward rate (fraction) as a percentage, ``n/a`` for NaN."""
+    if math.isnan(value):
+        return "n/a"
+    return f"{value * 100:.1f}%"
+
+
+def _fmt_ward_delay(days: float) -> str:
+    """Render an admission delay in both days and hours, ``n/a`` for NaN."""
+    if math.isnan(days):
+        return "n/a"
+    return f"{days:.3f} d ({days * HOURS_PER_DAY:.1f} h)"
+
+
+def _print_ward_headline(
+    occupancy: float, turn_away: float, mean_delay_days: float
+) -> None:
+    """Print the one-line ward headline (occupancy · turn-away · mean delay)."""
+    print(
+        f"HEADLINE: occupancy {occupancy:.2f}"
+        f" · turn-away {_fmt_ward_pct(turn_away)}"
+        f" · mean delay {_fmt_ward_delay(mean_delay_days)}"
+    )
+
+
+def _print_ward_kpis(kpis: WardKPIs) -> None:
+    """Print the single-replication steady-state ward KPI block (M8)."""
+    print("=== Ward KPIs (single replication, steady-state) ===")
+    print(f"Occupancy           {kpis.occupancy_rate:.3f}")
+    print(f"Turn-away rate      {_fmt_ward_pct(kpis.turn_away_rate)}")
+    print(
+        f"Admission delay     mean {_fmt_ward_delay(kpis.mean_admission_delay_days)}"
+        f"   p90 {_fmt_ward_delay(kpis.p90_admission_delay_days)}"
+    )
+    print(
+        f"Throughput          {kpis.throughput_admitted_per_day:.2f} admitted/day"
+    )
+    print(
+        f"Arrivals            {kpis.num_arrivals} "
+        f"(admitted {kpis.num_admitted}, turned away {kpis.num_turned_away}, "
+        f"censored {kpis.num_censored})"
+    )
+    print(
+        f"Observation window  {kpis.observation_days:.1f} days over "
+        f"{kpis.num_beds} beds"
+    )
+    _print_ward_headline(
+        kpis.occupancy_rate, kpis.turn_away_rate, kpis.mean_admission_delay_days
+    )
+
+
+def _print_aggregated_ward_kpis(agg: AggregatedWardKPIs) -> None:
+    """Print the ward KPI block aggregated over replications (means + 95% CIs)."""
+    print(
+        f"=== Ward KPIs (mean over {agg.num_replications} replications, 95% CI) ==="
+    )
+    print(f"Occupancy            {_fmt_ci(agg.occupancy_rate, decimals=3)}")
+    print(
+        f"Turn-away rate       "
+        f"{_fmt_ci(agg.turn_away_rate, scale=100.0, suffix='%')}"
+    )
+    print(
+        f"Admission delay mean "
+        f"{_fmt_ci(agg.mean_admission_delay_days, decimals=3, suffix=' d')}"
+    )
+    print(
+        f"Admission delay p90  "
+        f"{_fmt_ci(agg.p90_admission_delay_days, decimals=3, suffix=' d')}"
+    )
+    print(
+        f"Throughput           "
+        f"{_fmt_ci(agg.throughput_admitted_per_day, decimals=2, suffix=' /day')}"
+    )
+    print(f"Arrivals / rep       {_fmt_ci(agg.num_arrivals)}")
+    print(f"Admitted / rep       {_fmt_ci(agg.num_admitted)}")
+    print(f"Turned away / rep    {_fmt_ci(agg.num_turned_away)}")
+    _print_ward_headline(
+        agg.occupancy_rate.mean,
+        agg.turn_away_rate.mean,
+        agg.mean_admission_delay_days.mean,
+    )
+
+
+def _run_ward(args: argparse.Namespace) -> int:
+    """Steady-state inpatient-ward path (M8 — extension A).
+
+    Loads/validates the ward config, spawns one per-rep seed via
+    ``SeedSequence(seed).spawn(reps)`` (same reproducibility seam as the clinic),
+    runs each replication and computes its ``WardKPIs``. One replication prints the
+    single-run block; multiple print the aggregated means + 95% CIs. Returns a
+    process exit code.
+    """
+    try:
+        config = load_ward_config(args.ward)
+    except (FileNotFoundError, ValueError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+
+    reps = args.reps if args.reps is not None else config["run"]["num_replications"]
+    if reps <= 0:
+        print(f"error: reps must be > 0, got {reps}", file=sys.stderr)
+        return 1
+
+    seed = config["run"]["seed"]
+    children = np.random.SeedSequence(seed).spawn(reps)
+    kpis_list: list[WardKPIs] = []
+    for child in children:
+        rng = np.random.default_rng(child)
+        kpis_list.append(compute_ward_kpis(run_ward_replication(config, rng)))
+
+    if reps == 1:
+        _print_ward_kpis(kpis_list[0])
+    else:
+        _print_aggregated_ward_kpis(aggregate_ward_kpis(kpis_list))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI entry point. Returns a process exit code (0 on success).
 
     Requires exactly one mode: ``--config <path>`` for the single-config runner
-    (M1–M5) or ``--scenarios`` for the config-driven `PLAN.md §8` sweep + report
-    (M6). Supplying neither or both is an argparse usage error (exit code 2).
+    (M1–M5), ``--scenarios`` for the config-driven `PLAN.md §8` sweep + report
+    (M6), or ``--ward <path>`` for the standalone steady-state inpatient ward
+    (M8 — extension A). Supplying none or more than one is an argparse usage error
+    (exit code 2).
     """
     parser = argparse.ArgumentParser(description="clinic-des runner")
     mode = parser.add_mutually_exclusive_group(required=True)
@@ -348,6 +608,10 @@ def main(argv: list[str] | None = None) -> int:
         "--scenarios",
         action="store_true",
         help="run the PLAN.md §8 scenario sweep and write report.md + reports/",
+    )
+    mode.add_argument(
+        "--ward",
+        help="path to a steady-state inpatient-ward YAML config (extension A)",
     )
     parser.add_argument(
         "--reps",
@@ -370,6 +634,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.scenarios:
         return _run_scenarios(args)
+    if args.ward is not None:
+        return _run_ward(args)
     return _run_single_config(args)
 
 
