@@ -1,0 +1,34 @@
+# scenario_staggered.yaml — Scenario 4 (PLAN.md §8): staggered scheduling.
+# Full copy of baseline.yaml with ONLY schedule.slots_per_round 3 -> 1 and
+# schedule.slot_cadence_minutes 16 -> 5. Same 96 patients arriving 1 per 5 min
+# (last slot_time = 95*5 = 475 < 510) instead of 3 bunched per 16 min — smooths
+# the arrival peak without adding staff.
+psychiatrist:
+  count: 3                    # consult-room pool; capacity of the PriorityResource
+  consult:                    # lognormal real-space minutes, split by type (PLAN §6)
+    new: {mean: 50, sd: 15}      # new assessment — long consult
+    followup: {mean: 20, sd: 7}  # follow-up review — short consult
+registration:
+  count: 2                    # registration clerks
+  service_minutes: {min: 2, mode: 4, max: 7}      # Triangular (PLAN.md §6)
+triage:
+  count: 2                    # triage nurses
+  followup_probability: 0.40  # follow-ups triaged only 40% of the time (PLAN §4)
+  service_minutes: {min: 4, mode: 7, max: 12}     # Triangular (PLAN.md §6)
+pharmacy:
+  count: 1                    # pharmacist
+  needs_pharmacy_probability: 0.70                # Bernoulli branch (PLAN.md §3)
+  service_minutes: {min: 5, mode: 10, max: 20}    # Triangular (PLAN.md §6)
+schedule:                     # REPLACES the M2 Poisson model for scheduled patients
+  num_slots: 96               # 3 psychiatrists × 32 slots over the day (PLAN §3)
+  slots_per_round: 1          # one arrival per round to stagger arrivals (was 3)
+  slot_cadence_minutes: 5     # 5-min cadence keeps last slot < horizon (was 16)
+  punctuality_sd_minutes: 8   # Normal(0, sd) arrival noise around the slot (PLAN §6)
+  new_patient_probability: 0.25   # 25% new : 75% follow-up mix (PLAN §3)
+  no_show_probability: 0.20       # 20% no-show rate (PLAN §3)
+walk_ins:
+  rate_per_day: 6             # Poisson walk-ins per day; 0 disables (PLAN §3)
+run:
+  horizon_minutes: 510        # 08:30–17:00 = 8.5h = 510 min; doors close, then drain
+  num_replications: 1         # CLI --reps overrides; multi-rep CIs are M5
+  seed: 42                    # single top-level seed → reproducible run
